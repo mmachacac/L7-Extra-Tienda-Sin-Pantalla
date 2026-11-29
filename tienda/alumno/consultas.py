@@ -11,6 +11,8 @@ Comprueben su avance con: python manage.py duelo
 Los datos son fijos (`python manage.py cargar_datos`), así que cada pregunta tiene una respuesta conocida.
 """
 
+from decimal import Decimal
+
 from django.db.models import Count, DecimalField, ExpressionWrapper, F, Q, Sum  # noqa: F401  (los van a necesitar)
 
 from tienda.models import Cliente, LineaPedido, Pedido, Producto  # noqa: F401
@@ -22,21 +24,25 @@ def productos_por_categoria(nombre):
     El nombre de la categoría NO distingue mayúsculas: «gaseosas» y «Gaseosas» dan lo mismo.
     Devuelve [{'nombre', 'precio', 'stock', 'descripcion'}, ...]; lista vacía si la categoría no existe.
     """
-    raise NotImplementedError('TODO(alumno) Parte 1: productos_por_categoria en tienda/alumno/consultas.py')
+    productos = Producto.objects.filter(categoria__nombre__iexact=nombre).order_by('nombre')
+    return list(productos.values('nombre', 'precio', 'stock', 'descripcion'))
 
 
 def buscar_productos(texto):
     """Nombres de los productos cuyo nombre O descripción contienen `texto` (sin distinguir mayúsculas),
     ordenados. Pista: una condición O entre dos campos se escribe con objetos Q.
     """
-    raise NotImplementedError('TODO(alumno) Parte 1: buscar_productos')
+    coincidencias = Q(nombre__icontains=texto) | Q(descripcion__icontains=texto)
+    productos = Producto.objects.filter(coincidencias).order_by('nombre')
+    return list(productos.values_list('nombre', flat=True))
 
 
 def stock_bajo(umbral=5):
     """Productos con stock menor o igual a `umbral`, del que menos tiene al que más (y por nombre si empatan).
     Devuelve [{'nombre', 'stock'}, ...].
     """
-    raise NotImplementedError('TODO(alumno) Parte 1: stock_bajo')
+    productos = Producto.objects.filter(stock__lte=umbral).order_by('stock', 'nombre')
+    return list(productos.values('nombre', 'stock'))
 
 
 def ventas_por_categoria():
@@ -46,7 +52,14 @@ def ventas_por_categoria():
     Devuelve [{'categoria', 'total'}, ...] con `total` en Decimal.
     Pista: values() para agrupar, annotate(Sum(...)) para sumar y F() para multiplicar dos campos.
     """
-    raise NotImplementedError('TODO(alumno) Parte 1: ventas_por_categoria')
+    importe = F('cantidad') * F('precio_unitario')
+    ventas = (
+        LineaPedido.objects.filter(pedido__estado=Pedido.PAGADO)
+        .values(categoria=F('producto__categoria__nombre'))
+        .annotate(total=Sum(importe))
+        .order_by('-total')
+    )
+    return list(ventas)
 
 
 def clientes_frecuentes(minimo=2):
@@ -54,7 +67,15 @@ def clientes_frecuentes(minimo=2):
     pedidos y por nombre si empatan. Devuelve [{'nombre', 'pedidos_pagados'}, ...].
     Pista: Count admite un filter=Q(...).
     """
-    raise NotImplementedError('TODO(alumno) Parte 1: clientes_frecuentes')
+    clientes = (
+        Cliente.objects.annotate(
+            pedidos_pagados=Count('pedidos', filter=Q(pedidos__estado=Pedido.PAGADO))
+        )
+        .filter(pedidos_pagados__gte=minimo)
+        .order_by('-pedidos_pagados', 'nombre')
+        .values('nombre', 'pedidos_pagados')
+    )
+    return list(clientes)
 
 
 def detalle_pedido(pedido_id):
@@ -65,4 +86,27 @@ def detalle_pedido(pedido_id):
     Tiene que resolverse en DOS consultas a la base de datos, tenga las líneas que tenga: una para el pedido
     con su cliente y otra para las líneas con su producto (select_related).
     """
-    raise NotImplementedError('TODO(alumno) Parte 1: detalle_pedido')
+    try:
+        pedido = Pedido.objects.select_related('cliente').get(pk=pedido_id)
+    except Pedido.DoesNotExist:
+        return None
+
+    lineas = []
+    total = Decimal('0.00')
+    for linea in pedido.lineas.select_related('producto'):
+        subtotal = linea.cantidad * linea.precio_unitario
+        lineas.append({
+            'producto': linea.producto.nombre,
+            'cantidad': linea.cantidad,
+            'precio_unitario': linea.precio_unitario,
+            'subtotal': subtotal,
+        })
+        total += subtotal
+
+    return {
+        'pedido': pedido.pk,
+        'cliente': pedido.cliente.nombre,
+        'estado': pedido.estado,
+        'lineas': lineas,
+        'total': total,
+    }
